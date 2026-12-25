@@ -1,17 +1,39 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:memodiary/core/database/app_database.dart';
 import 'package:memodiary/features/albums/models/album_studio_models.dart';
 import 'package:memodiary/features/albums/services/album_pdf_exporter.dart';
 import 'package:memodiary/features/albums/widgets/album_pdf_preview_sheet.dart';
+import 'package:path/path.dart' as p;
+import '../../helpers/pdf_painted_shapes.dart';
 import 'album_test_harness.dart';
 
 int _countPdfPages(Uint8List pdfBytes) {
   final asciiContent = latin1.decode(pdfBytes, allowInvalid: true);
   final pageMatches = RegExp(r'/Type\s*/Page\b').allMatches(asciiContent);
   return pageMatches.length;
+}
+
+/// An 800x600 WebP with photo-like colour waves and grain, which lossless
+/// storage cannot shrink well.
+Uint8List _photoLikeWebp() {
+  final grain = math.Random(7);
+  final photo = img.Image(width: 800, height: 600);
+  for (final pixel in photo) {
+    int channel(double wave) =>
+        (128 + 90 * math.sin(wave) + grain.nextInt(25)).round().clamp(0, 255);
+    pixel.setRgb(
+      channel(pixel.x / 90),
+      channel(pixel.y / 70),
+      channel((pixel.x + pixel.y) / 110),
+    );
+  }
+  return img.encodeWebP(photo, lossless: false, quality: 80);
 }
 
 void main() {
@@ -351,6 +373,120 @@ void main() {
       expect(_countPdfPages(spreadBytes), 3);
       final spreadRaw = latin1.decode(spreadBytes, allowInvalid: true);
       expect(spreadRaw, isNot(contains('????')));
+    });
+
+    test('double-page format leaves the pages visible through the spine shadow',
+        () async {
+      final now = DateTime(2026, 10, 23);
+      final spreadBytes =
+          await AlbumPdfExporter.generatePhotobookFromStudioDocument(
+        collection: AlbumCollection(
+          id: 'col-spine',
+          title: '黄山云海集',
+          layoutPreset: 'magazine',
+          themeId: 'shanshui_ink',
+          sortIndex: 0,
+          createdAt: now,
+          updatedAt: now,
+        ),
+        studioDocument: AlbumStudioDocument(
+          pages: [
+            AlbumPageModel(
+              id: 'page-1',
+              pageNumber: 1,
+              layoutTemplateId: 'solo_full_bleed',
+            ),
+          ],
+        ),
+        photos: const [],
+        mediaService: harness.mediaService,
+        format: AlbumPdfPageFormat.boundSpread,
+      );
+
+      // The double page is 420 mm (1190.56 pt) wide, so the spine is at 595.28.
+      final overSpine = readPdfPaintedShapes(spreadBytes)
+          .where((shape) => shape.coversX(595.28))
+          .toList();
+      final dark = overSpine.where((shape) => shape.brightness < 0.5);
+
+      expect(dark, isNotEmpty, reason: 'the spine still has a shadow');
+      expect(
+        dark.where((shape) => shape.opacity > 0.3),
+        isEmpty,
+        reason: 'dark shapes over the spine must be see-through',
+      );
+    });
+
+    /// Exports a square book whose only photo is [webpBytes].
+    Future<Uint8List> exportBookWithPhoto(Uint8List webpBytes) {
+      final now = DateTime(2026, 10, 23);
+      const relativePath = 'media/photo_like.webp';
+      File(p.join(harness.tempDir.path, relativePath))
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(webpBytes);
+
+      return AlbumPdfExporter.generatePhotobookFromStudioDocument(
+        collection: AlbumCollection(
+          id: 'col-photo',
+          title: '黄山云海集',
+          layoutPreset: 'magazine',
+          themeId: 'shanshui_ink',
+          sortIndex: 0,
+          createdAt: now,
+          updatedAt: now,
+        ),
+        studioDocument: AlbumStudioDocument(
+          pages: [
+            AlbumPageModel(
+              id: 'page-1',
+              pageNumber: 1,
+              layoutTemplateId: 'solo_full_bleed',
+              photoSlots: const [
+                PhotoSlotAssignment(slotIndex: 0, photoId: 'photo-1'),
+              ],
+            ),
+          ],
+        ),
+        photos: [
+          AlbumPhoto(
+            id: 'photo-1',
+            collectionId: 'col-photo',
+            relativeImagePath: relativePath,
+            relativeThumbnailPath: relativePath,
+            sortOrder: 0,
+            aspectRatio: 4 / 3,
+            createdAt: now,
+          ),
+        ],
+        mediaService: harness.mediaService,
+        format: AlbumPdfPageFormat.square,
+      );
+    }
+
+    test('stores WebP photos as JPEG so the file stays small', () async {
+      final pdfBytes = await exportBookWithPhoto(_photoLikeWebp());
+
+      // DCTDecode is PDF's name for JPEG data. The photo is 1.4 MB as raw pixels.
+      expect(latin1.decode(pdfBytes), contains('/DCTDecode'));
+      expect(pdfBytes.length, lessThan(400 * 1024));
+    });
+
+    test('keeps the transparency of a WebP image', () async {
+      final cutout = img.Image(width: 40, height: 40, numChannels: 4);
+      img.fillCircle(
+        cutout,
+        x: 20,
+        y: 20,
+        radius: 12,
+        color: img.ColorRgba8(184, 59, 46, 255),
+      );
+
+      final pdfBytes = await exportBookWithPhoto(img.encodeWebP(cutout));
+
+      // An SMask is the PDF's transparency mask for an image.
+      final pdfText = latin1.decode(pdfBytes);
+      expect(pdfText, contains('/SMask'));
+      expect(pdfText, isNot(contains('/DCTDecode')));
     });
   });
 

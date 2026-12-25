@@ -42,6 +42,7 @@ dependencies:
   # PDF Generation & High-Fidelity Print Engine (100% FOSS)
   pdf: ^3.11.1
   printing: ^5.13.2
+  image: ^4.12.0
 
   # Ambient Soundscapes & Local Reminders ($0 FOSS / 100% Offline)
   audioplayers: ^6.1.0

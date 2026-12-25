@@ -252,15 +252,18 @@ class AlbumStudioPdfRenderer {
         final w = size.x;
         final h = size.y;
         canvas.saveContext();
-        // Subtle multi-band spine crease shadow + center binding seam
+        // Subtle multi-band spine crease shadow + center binding seam.
+        // Opacity goes through the graphics state: package:pdf drops the alpha
+        // of a PdfColor, which would print the shadow as a solid bar.
         canvas
-          ..setFillColor(const PdfColor(0.12, 0.11, 0.10, 0.05))
+          ..setColor(const PdfColor(0.12, 0.11, 0.10))
+          ..setGraphicState(const PdfGraphicState(opacity: 0.05))
           ..drawRect(0, 0, w, h)
           ..fillPath()
-          ..setFillColor(const PdfColor(0.12, 0.11, 0.10, 0.11))
+          ..setGraphicState(const PdfGraphicState(opacity: 0.11))
           ..drawRect(w * 0.30, 0, w * 0.40, h)
           ..fillPath()
-          ..setStrokeColor(const PdfColor(0.12, 0.11, 0.10, 0.24))
+          ..setGraphicState(const PdfGraphicState(opacity: 0.24))
           ..setLineWidth(0.8)
           ..moveTo(w * 0.5, 0)
           ..lineTo(w * 0.5, h)

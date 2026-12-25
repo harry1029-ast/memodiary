@@ -1,13 +1,19 @@
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'package:image/image.dart' as img;
 
 /// Service that transcodes raster image formats into PDF-compatible PNG/JPEG bytes in-memory.
 ///
 /// The `package:pdf` library natively decodes only raw JPEG (`0xFFD8`) and PNG (`0x89504E47`).
 /// Because MemoDiary compresses sandboxed images to `.webp`, this transcoder converts
-/// WebP bytes into standard PNG bytes in-memory without disk overhead.
+/// WebP bytes in-memory without disk overhead: opaque images become JPEG, which
+/// `package:pdf` embeds as-is, and images with transparency become PNG, which it
+/// stores losslessly at many times the size.
 class ImageFormatTranscoder {
   const ImageFormatTranscoder._();
+
+  static const int _jpegQuality = 85;
 
   /// Inspects byte signatures to verify if the format is natively supported by `package:pdf`.
   static bool isPdfNativeFormat(Uint8List bytes) {
@@ -84,7 +90,7 @@ class ImageFormatTranscoder {
           initialCodec.dispose();
           return rawBytes;
         }
-        return await _extractPngBytesAndDispose(initialCodec, initialFrame);
+        return await _extractPdfBytesAndDispose(initialCodec, initialFrame);
       }
 
       // If dimensions exceed maxDimension, downscale along the larger axis preserving aspect ratio
@@ -97,7 +103,7 @@ class ImageFormatTranscoder {
         targetHeight: origH > origW ? maxDimension : null,
       );
       final scaledFrame = await scaledCodec.getNextFrame();
-      return await _extractPngBytesAndDispose(scaledCodec, scaledFrame);
+      return await _extractPdfBytesAndDispose(scaledCodec, scaledFrame);
     } catch (e) {
       // In headless test environments where native codecs might not decode fake mock bytes,
       // fallback to creating a 1x1 transparent PNG if decoding fails.
@@ -108,18 +114,53 @@ class ImageFormatTranscoder {
     }
   }
 
-  static Future<Uint8List> _extractPngBytesAndDispose(
+  static Future<Uint8List> _extractPdfBytesAndDispose(
     ui.Codec codec,
     ui.FrameInfo frame,
   ) async {
-    final byteData =
-        await frame.image.toByteData(format: ui.ImageByteFormat.png);
-    frame.image.dispose();
-    codec.dispose();
-    if (byteData == null) {
-      throw StateError('Failed to convert image frame to PNG ByteData.');
+    final image = frame.image;
+    try {
+      final rgba = await image.toByteData();
+      if (rgba == null) {
+        throw StateError('Failed to read image frame pixels.');
+      }
+      final jpeg = await _encodeOpaqueJpeg(rgba, image.width, image.height);
+      if (jpeg != null) return jpeg;
+
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (png == null) {
+        throw StateError('Failed to convert image frame to PNG ByteData.');
+      }
+      return png.buffer.asUint8List();
+    } finally {
+      image.dispose();
+      codec.dispose();
     }
-    return byteData.buffer.asUint8List();
+  }
+
+  /// Encodes [rgba] pixels as JPEG off the UI thread, or returns `null` when any
+  /// pixel is transparent, because JPEG cannot store transparency.
+  static Future<Uint8List?> _encodeOpaqueJpeg(
+    ByteData rgba,
+    int width,
+    int height,
+  ) {
+    return Isolate.run(() {
+      final pixels = rgba.buffer.asUint8List();
+      for (var alpha = 3; alpha < pixels.length; alpha += 4) {
+        if (pixels[alpha] != 0xFF) return null;
+      }
+      return img.encodeJpg(
+        img.Image.fromBytes(
+          width: width,
+          height: height,
+          bytes: pixels.buffer,
+          numChannels: 4,
+        ),
+        quality: _jpegQuality,
+        chroma: img.JpegChroma.yuv420,
+      );
+    });
   }
 
   static int? _tryReadPngMaxDimension(Uint8List bytes) {

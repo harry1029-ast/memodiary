@@ -5,7 +5,7 @@ import 'image_format_transcoder.dart';
 
 /// Shared sandboxed image loader for PDF compilation.
 /// Enforces strictly-relative sandbox path checks, reads bytes safely,
-/// transcodes non-native formats (e.g., WebP -> PNG) with dimension clamping,
+/// transcodes non-native formats (e.g., WebP -> JPEG) with dimension clamping,
 /// and returns a [pw.MemoryImage] or `null` when unavailable.
 class PdfSandboxedImageLoader {
   const PdfSandboxedImageLoader._();
