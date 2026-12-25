@@ -8,6 +8,8 @@ import 'package:memodiary/core/services/media_sandbox_service.dart';
 import 'package:memodiary/features/editor/screens/entry_editor_screen.dart';
 import 'package:memodiary/features/weekly_review/screens/weekly_review_screen.dart';
 
+import '../../helpers/widget_test_helpers.dart';
+
 void main() {
   late AppDatabase db;
   late MediaSandboxService mediaService;
@@ -171,6 +173,98 @@ void main() {
       expect(find.text('查看复盘'), findsOneWidget);
       expect(find.text('第42周 · 周志复盘'), findsOneWidget);
     });
+
+    Future<void> pumpWeek42(WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WeeklyReviewScreen(
+            database: db,
+            mediaService: mediaService,
+            initialYear: 2026,
+            initialWeekNumber: 42,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> seedEntry({
+      required String title,
+      required String body,
+      bool isWeeklyReview = false,
+      bool isLocked = false,
+      DateTime? unlockAt,
+    }) =>
+        db.entriesDao.createEntry(
+          EntriesCompanion.insert(
+            id: 'private_entry',
+            notebookId: 'notebook_default',
+            templateId: 'template_minimalist_white',
+            title: Value(title),
+            contentDelta: jsonEncode([{'insert': '$body\n'}]),
+            plainText: body,
+            entryDate: DateTime(2026, 10, 12, 8, 30),
+            isWeeklyReview: Value(isWeeklyReview),
+            weekNumber: Value(isWeeklyReview ? 42 : null),
+            isLocked: Value(isLocked),
+            unlockAt: Value(unlockAt),
+          ),
+        );
+
+    testWidgets('a PIN-locked entry shows its title but never its body', (tester) async {
+      await seedEntry(title: '给自己的信', body: '不想让人看到的话', isLocked: true);
+      await pumpWeek42(tester);
+
+      expect(find.text('给自己的信'), findsOneWidget);
+      expect(find.textContaining('不想让人看到的话'), findsNothing);
+      expect(find.text('🔒 已加锁'), findsOneWidget);
+    });
+
+    testWidgets('an untitled PIN-locked entry is labelled 私密日记', (tester) async {
+      await seedEntry(title: '', body: '不想让人看到的话', isLocked: true);
+      await pumpWeek42(tester);
+
+      expect(find.text('私密日记'), findsOneWidget);
+      expect(find.textContaining('不想让人看到的话'), findsNothing);
+    });
+
+    testWidgets('a PIN-locked debrief hides its body and opens behind the PIN barrier', (tester) async {
+      await seedEntry(title: '第42周复盘', body: '私密的复盘', isWeeklyReview: true, isLocked: true);
+      await pumpWeek42(tester);
+      expect(find.textContaining('私密的复盘'), findsNothing);
+
+      await tester.tapVisible(find.byKey(const Key('weekly_debrief_action_button')));
+      expect(find.byKey(const Key('entry_unlock_pin_field')), findsOneWidget);
+      expect(find.textContaining('私密的复盘', findRichText: true), findsNothing);
+    });
+
+    testWidgets('a sealed time capsule debrief hides its body and cannot be opened', (tester) async {
+      await seedEntry(
+        title: '第42周复盘',
+        body: '写给未来的复盘',
+        isWeeklyReview: true,
+        unlockAt: DateTime.now().add(const Duration(days: 30)),
+      );
+      await pumpWeek42(tester);
+      expect(find.textContaining('写给未来的复盘'), findsNothing);
+
+      expect(tester.widget<FilledButton>(find.byKey(const Key('weekly_debrief_action_button'))).onPressed, isNull);
+    });
+
+    testWidgets('a debrief sealed while being edited closes instead of showing its body again', (tester) async {
+      await seedEntry(title: '第42周复盘', body: '写给未来的复盘', isWeeklyReview: true);
+      await pumpWeek42(tester);
+      await tester.tapVisible(find.byKey(const Key('weekly_debrief_action_button')));
+      await tester.tapVisible(find.text('继续编辑'));
+      expect(find.byType(EntryEditorScreen), findsOneWidget);
+
+      await db.entriesDao.updateEntryUnlockAt('private_entry', DateTime.now().add(const Duration(days: 30)));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(WeeklyReviewScreen), findsOneWidget);
+      expect(find.textContaining('写给未来的复盘', findRichText: true), findsNothing);
+      expect(tester.widget<FilledButton>(find.byKey(const Key('weekly_debrief_action_button'))).onPressed, isNull);
+    });
   });
 }
-

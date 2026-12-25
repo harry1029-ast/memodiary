@@ -17,6 +17,7 @@ import '../../editor/widgets/sandboxed_video_embed_builder.dart';
 import '../../templates/models/template_style.dart';
 import '../../templates/widgets/template_canvas_container.dart';
 import '../../templates/widgets/template_switcher_sheet.dart';
+import '../../timeline/models/timeline_entry_item.dart';
 
 /// Dedicated literati weekly debrief detail viewer matching weekly_debrief_detail.html
 class WeeklyDebriefDetailScreen extends StatefulWidget {
@@ -72,6 +73,12 @@ class _WeeklyDebriefDetailScreenState extends State<WeeklyDebriefDetailScreen> {
           await widget.database.entriesDao.getEntryById(_debrief.id);
       if (fresh != null) {
         _debrief = fresh;
+        // Sealed as a Time Capsule while being edited: nothing here may be read
+        // or shared any more.
+        if (TimelineEntryItem(entry: fresh).isSealedTimeCapsule) {
+          if (mounted) Navigator.pop(context);
+          return;
+        }
       }
 
       _template =

@@ -39,6 +39,8 @@ class WeeklyReviewScreen extends StatefulWidget {
 }
 
 class _WeeklyReviewScreenState extends State<WeeklyReviewScreen> {
+  static const String _lockedSnippet = '🔒 已加锁';
+
   late int _year;
   late int _weekNumber;
 
@@ -100,18 +102,26 @@ class _WeeklyReviewScreenState extends State<WeeklyReviewScreen> {
   }
 
   Future<void> _handleStartOrOpenDebrief() async {
-    if (_weeklyDebrief != null) {
+    final debrief = _weeklyDebrief;
+    if (debrief != null) {
       await Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (_) => WeeklyDebriefDetailScreen(
-            debriefEntry: _weeklyDebrief!,
-            weekEntries: _weekEntries,
-            year: _year,
-            weekNumber: _weekNumber,
-            database: widget.database,
-            mediaService: widget.mediaService,
-          ),
+          // Only EntryDetailScreen has the PIN barrier.
+          builder: (_) => debrief.isLocked
+              ? EntryDetailScreen(
+                  entry: debrief,
+                  database: widget.database,
+                  mediaService: widget.mediaService,
+                )
+              : WeeklyDebriefDetailScreen(
+                  debriefEntry: debrief,
+                  weekEntries: _weekEntries,
+                  year: _year,
+                  weekNumber: _weekNumber,
+                  database: widget.database,
+                  mediaService: widget.mediaService,
+                ),
         ),
       );
       if (mounted) {
@@ -476,7 +486,15 @@ class _WeeklyReviewScreenState extends State<WeeklyReviewScreen> {
   }
 
   Widget _buildWeeklyDebriefSection(InkDiaryTokens tokens, int dailyEntriesCount) {
-    final hasDebrief = _weeklyDebrief != null;
+    final debrief = _weeklyDebrief;
+    final hasDebrief = debrief != null;
+    final isSealed = hasDebrief && TimelineEntryItem(entry: debrief).isSealedTimeCapsule;
+    final snippet = switch (debrief) {
+      null => '',
+      _ when isSealed => '时间胶囊，还没到解锁时间',
+      Entry(isLocked: true) => _lockedSnippet,
+      _ => debrief.plainText.trim(),
+    };
     final progress = (dailyEntriesCount / 7.0).clamp(0.0, 1.0);
 
     return XuanPaperCard(
@@ -500,7 +518,7 @@ class _WeeklyReviewScreenState extends State<WeeklyReviewScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 ),
-                onPressed: _handleStartOrOpenDebrief,
+                onPressed: isSealed ? null : _handleStartOrOpenDebrief,
                 icon: Icon(
                   hasDebrief ? Icons.auto_stories : Icons.rate_review_outlined,
                   size: 15,
@@ -526,8 +544,8 @@ class _WeeklyReviewScreenState extends State<WeeklyReviewScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            hasDebrief && _weeklyDebrief!.plainText.trim().isNotEmpty
-                ? _weeklyDebrief!.plainText.trim()
+            snippet.isNotEmpty
+                ? snippet
                 : '回顾本周写下的点滴、心情变化与收获，写一份本周总结。',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
@@ -647,6 +665,9 @@ class _WeeklyReviewScreenState extends State<WeeklyReviewScreen> {
               children: dayEntries.map((entry) {
                 final item = TimelineEntryItem(entry: entry);
                 final isSealed = item.isSealedTimeCapsule;
+                final trimmedTitle = entry.title?.trim() ?? '';
+                final titleText = trimmedTitle.isEmpty && entry.isLocked ? '私密日记' : trimmedTitle;
+                final snippetText = entry.isLocked ? _lockedSnippet : entry.plainText.trim();
                 final moodEmoji = entry.mood != null ? EntrySummaryCard.moodEmojis[entry.mood!] : null;
                 final timeLabel = DateFormat('HH:mm').format(entry.entryDate);
 
@@ -699,10 +720,10 @@ class _WeeklyReviewScreenState extends State<WeeklyReviewScreen> {
                                 ],
                               ),
                               if (!isSealed) ...[
-                                if (entry.title?.trim().isNotEmpty ?? false) ...[
+                                if (titleText.isNotEmpty) ...[
                                   const SizedBox(height: 2),
                                   Text(
-                                    entry.title!.trim(),
+                                    titleText,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -713,10 +734,10 @@ class _WeeklyReviewScreenState extends State<WeeklyReviewScreen> {
                                     ),
                                   ),
                                 ],
-                                if (entry.plainText.trim().isNotEmpty) ...[
+                                if (snippetText.isNotEmpty) ...[
                                   const SizedBox(height: 2),
                                   Text(
-                                    entry.plainText.trim(),
+                                    snippetText,
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
