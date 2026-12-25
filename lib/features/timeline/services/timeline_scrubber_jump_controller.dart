@@ -28,7 +28,10 @@ class TimelineScrubberJumpRequest {
   final Map<String, MediaAttachment> currentMediaMap;
   final ScrollController scrollController;
   final TimelineViewportTracker viewportTracker;
-  final bool Function() isMounted;
+
+  /// Whether the feed this jump started from is still the one on screen; the
+  /// jump stops without applying anything once it is not.
+  final bool Function() isCurrent;
   final TimelineJumpApplyCallback onApplyLoadedState;
 
   const TimelineScrubberJumpRequest({
@@ -40,7 +43,7 @@ class TimelineScrubberJumpRequest {
     required this.currentMediaMap,
     required this.scrollController,
     required this.viewportTracker,
-    required this.isMounted,
+    required this.isCurrent,
     required this.onApplyLoadedState,
   });
 }
@@ -122,7 +125,7 @@ class TimelineScrubberJumpController {
       }
 
       await _waitForNextFrame();
-      if (!request.isMounted() || !request.scrollController.hasClients) return;
+      if (!request.isCurrent() || !request.scrollController.hasClients) return;
 
       await _alignScrollToTarget(
         request: request,
@@ -156,7 +159,7 @@ class TimelineScrubberJumpController {
         limit: fetchLimit,
         offset: workingEntries.length,
       );
-      if (!request.isMounted()) return null;
+      if (!request.isCurrent()) return null;
       workingEntries = [...workingEntries, ...prefixBatch];
     }
 
@@ -178,7 +181,7 @@ class TimelineScrubberJumpController {
       _queriedMediaEntryIds.addAll(landingIds);
       final landingMedia = await request.database.mediaOcrDao
           .getPrimaryMediaForEntries(landingIds);
-      if (!request.isMounted()) return null;
+      if (!request.isCurrent()) return null;
       workingMedia.addAll(landingMedia);
     }
 
@@ -217,7 +220,7 @@ class TimelineScrubberJumpController {
     }
 
     for (var step = 0; step < _maxAlignmentIterations; step++) {
-      if (!request.isMounted() || !scrollController.hasClients) break;
+      if (!request.isCurrent() || !scrollController.hasClients) break;
 
       final stepDelta = viewportTracker.resolveAlignmentDeltaToEntry(
         targetEntryIndex: targetIndex,

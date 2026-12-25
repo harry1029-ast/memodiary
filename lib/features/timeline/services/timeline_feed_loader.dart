@@ -37,7 +37,6 @@ Future<TimelineFeedSnapshot> loadTimelineFeedSnapshot({
   required TimelineFilterState filters,
   required int limit,
   required bool refreshSceneryEntries,
-  required void Function(Iterable<String> initialIds) onResetQueriedMedia,
 }) async {
   final dao = database.entriesDao;
   final entries = await dao.getFilteredTimelineSummaries(
@@ -56,7 +55,6 @@ Future<TimelineFeedSnapshot> loadTimelineFeedSnapshot({
   );
 
   final ids = entries.map((entry) => entry.id).toList();
-  onResetQueriedMedia(ids);
   final mediaMap = await database.mediaOcrDao.getPrimaryMediaForEntries(ids);
 
   List<TimelineEntrySummary>? recentSceneryEntries;

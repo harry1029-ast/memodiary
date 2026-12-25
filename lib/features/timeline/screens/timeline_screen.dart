@@ -82,6 +82,10 @@ class _TimelineScreenState extends State<TimelineScreen>
   bool _isLoadingMore = false;
   bool _hasMore = true;
   int _offset = 0;
+
+  /// Bumped by every reload; a page or scrubber jump started under an older
+  /// value belongs to a feed that is no longer shown and is dropped.
+  int _feedGeneration = 0;
   String? _errorMessage;
   bool _isSceneryVisible = true;
   bool _isCandleLit = true;
@@ -163,12 +167,7 @@ class _TimelineScreenState extends State<TimelineScreen>
     }
     if (_jumpController.isJumping) return;
 
-    final position = _scrollController.position;
-    if (position.pixels >= position.maxScrollExtent - 250 &&
-        !_isLoadingMore &&
-        _hasMore) {
-      _loadMore();
-    }
+    _loadMoreIfNearEnd();
     unawaited(
       _jumpController.backfillVisibleMedia(
         database: widget.database,
@@ -182,8 +181,20 @@ class _TimelineScreenState extends State<TimelineScreen>
     );
   }
 
+  void _loadMoreIfNearEnd() {
+    if (!mounted || !_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    if (position.pixels >= position.maxScrollExtent - 250) _loadMore();
+  }
+
+  /// A page dropped or skipped around a reload gets no scroll event of its own
+  /// to ask for it again.
+  void _recheckEndAfterLayout() =>
+      WidgetsBinding.instance.addPostFrameCallback((_) => _loadMoreIfNearEnd());
+
   Future<void> _loadInitial({bool refreshSceneryEntries = true, bool keepLoadedPages = false}) async {
     final limit = keepLoadedPages && _offset > _pageSize ? _offset : _pageSize;
+    final generation = ++_feedGeneration;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -195,10 +206,10 @@ class _TimelineScreenState extends State<TimelineScreen>
         filters: _filters,
         limit: limit,
         refreshSceneryEntries: refreshSceneryEntries,
-        onResetQueriedMedia: _jumpController.resetQueriedMedia,
       );
 
-      if (mounted) {
+      if (_isCurrentFeed(generation)) {
+        _jumpController.resetQueriedMedia(snapshot.entries.map((entry) => entry.id));
         setState(() {
           _entries = snapshot.entries;
           _dateIndex = snapshot.dateIndex;
@@ -214,10 +225,11 @@ class _TimelineScreenState extends State<TimelineScreen>
           _isLoading = false;
           _errorMessage = null;
         });
+        _recheckEndAfterLayout();
       }
     } catch (error, stackTrace) {
       debugPrint('Error loading timeline entries: $error\n$stackTrace');
-      if (mounted) {
+      if (_isCurrentFeed(generation)) {
         setState(() {
           _errorMessage = error.toString();
           _isLoading = false;
@@ -227,8 +239,11 @@ class _TimelineScreenState extends State<TimelineScreen>
     }
   }
 
+  bool _isCurrentFeed(int generation) => mounted && generation == _feedGeneration;
+
   Future<void> _loadMore() async {
-    if (_isLoadingMore || !_hasMore) return;
+    if (_isLoading || _isLoadingMore || !_hasMore) return;
+    final generation = _feedGeneration;
     setState(() => _isLoadingMore = true);
 
     try {
@@ -239,23 +254,24 @@ class _TimelineScreenState extends State<TimelineScreen>
         offset: _offset,
       );
       final ids = nextBatch.map((entry) => entry.id).toList();
-      _jumpController.markMediaQueried(ids);
       final nextMediaMap =
           await widget.database.mediaOcrDao.getPrimaryMediaForEntries(ids);
 
-      if (mounted) {
+      if (_isCurrentFeed(generation)) {
+        _jumpController.markMediaQueried(ids);
         setState(() {
           _entries.addAll(nextBatch);
           _mediaMap.addAll(nextMediaMap);
           _offset += nextBatch.length;
           _hasMore = nextBatch.length >= _pageSize;
-          _isLoadingMore = false;
         });
       }
     } catch (error, stackTrace) {
       debugPrint('Error loading more timeline entries: $error\n$stackTrace');
+    } finally {
       if (mounted) {
         setState(() => _isLoadingMore = false);
+        if (!_isCurrentFeed(generation)) _recheckEndAfterLayout();
       }
     }
   }
@@ -319,7 +335,9 @@ class _TimelineScreenState extends State<TimelineScreen>
     });
   }
 
-  Future<void> _handleScrubberJump(int targetIndex) {
+  Future<void> _handleScrubberJump(int targetIndex) async {
+    if (_isLoading) return;
+    final generation = _feedGeneration;
     return _jumpController.jumpToIndex(
       TimelineScrubberJumpRequest(
         rawTargetIndex: targetIndex,
@@ -330,7 +348,7 @@ class _TimelineScreenState extends State<TimelineScreen>
         currentMediaMap: _mediaMap,
         scrollController: _scrollController,
         viewportTracker: _viewportTracker,
-        isMounted: () => mounted,
+        isCurrent: () => _isCurrentFeed(generation),
         onApplyLoadedState: ({
           required entries,
           required mediaMap,
