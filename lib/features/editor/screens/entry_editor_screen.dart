@@ -26,6 +26,7 @@ import '../widgets/editor_paper_canvas.dart';
 import '../widgets/editor_media_actions.dart';
 import '../widgets/editor_media_feedback.dart';
 import '../widgets/editor_overlay_actions.dart';
+import '../widgets/editor_save_failed_dialog.dart';
 import '../widgets/editor_top_app_bar.dart';
 import '../widgets/editor_writing_panels.dart';
 import '../widgets/scholar_chest/scholar_chest_drawer.dart';
@@ -73,6 +74,7 @@ class _EntryEditorScreenState extends State<EntryEditorScreen> {
   TypographySettings _typography = const TypographySettings();
 
   bool _isLoading = true;
+  bool _isLeaving = false;
   late final EditorChromeController _chrome;
   late final EditorScholarChestBinding _scholarChest;
 
@@ -109,7 +111,8 @@ class _EntryEditorScreenState extends State<EntryEditorScreen> {
     _paginationHandler?.dispose();
     _mediaBinding?.dispose();
     _pageController.dispose();
-    _coordinator.dispose();
+    // Assigned together once loading finishes; the editor can be left before that.
+    if (_autosaveManager != null) _coordinator.dispose();
     _autosaveManager?.dispose();
     _titleController.dispose();
     if (widget.dictationService == null) _dictationService.dispose();
@@ -159,6 +162,7 @@ class _EntryEditorScreenState extends State<EntryEditorScreen> {
       final templateStyle = TemplateStyle.fromTemplate(template);
       final attachments =
           await widget.database.mediaOcrDao.getMediaForEntry(widget.entryId);
+      if (!mounted) return;
       _coordinator = EditorPaginationCoordinator(
         typography: derivedTypography,
         templateStyle: templateStyle,
@@ -281,12 +285,40 @@ class _EntryEditorScreenState extends State<EntryEditorScreen> {
 
   Future<void> _handleSaveAndExit() async {
     HapticFeedback.lightImpact();
-    final stagedCount = _coordinator.stagedItems.length;
-    final shouldLeave = await StagedExitReminderDialog.confirmLeave(context,
-        stagedCount: stagedCount, discardStaged: () async => _mediaBinding?.discardAllStaged());
-    if (!mounted || !shouldLeave) return;
-    await _autosaveManager?.saveDraft(force: true);
-    if (mounted) Navigator.pop(context, true);
+    await _leaveEditor(remindStaged: true);
+  }
+
+  /// Saves and closes the editor, staying open if the diarist chooses to or the
+  /// save fails. Repeated exits while one is under way are ignored, so a double
+  /// tap never closes the page underneath.
+  Future<void> _leaveEditor({required bool remindStaged}) async {
+    if (_isLeaving) return;
+    _isLeaving = true;
+    final canLeave = await _prepareToLeave(remindStaged: remindStaged);
+    if (!mounted) return;
+    if (canLeave) {
+      Navigator.pop(context, true);
+    } else {
+      _isLeaving = false;
+    }
+  }
+
+  Future<bool> _prepareToLeave({required bool remindStaged}) async {
+    if (remindStaged) {
+      try {
+        final shouldLeave = await StagedExitReminderDialog.confirmLeave(context,
+            stagedCount: _coordinator.stagedItems.length,
+            discardStaged: () async => _mediaBinding?.discardAllStaged());
+        if (!mounted || !shouldLeave) return false;
+      } catch (error, stackTrace) {
+        debugPrint('Error discarding staged media: $error\n$stackTrace');
+        if (mounted) EditorMediaFeedback.showDiscardFailedNotice(context);
+        return false;
+      }
+    }
+    final isSaved = await _autosaveManager?.saveBeforeLeaving() ?? true;
+    if (isSaved || !mounted) return isSaved;
+    return EditorSaveFailedDialog.confirmDiscard(context);
   }
 
   @override
@@ -339,69 +371,85 @@ class _EntryEditorScreenState extends State<EntryEditorScreen> {
       _focusGuard.onKeyboardClosed(context);
     }
 
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: desk.isChromeDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
-      child: Scaffold(
-        backgroundColor: desk.chromeSurface,
-        appBar: EditorAppBarSlide(
-          isAway: _chrome.isKeyboardVisible,
-          stripColor: desk.chromeSurface,
-          onHiddenExtent: _chrome.syncAppBarHiddenExtent,
-          appBar: EditorTopAppBar(
-            surfaceColor: desk.chromeSurface,
-            iconColor: DeskPalette.chromeInk,
-            ruleColor: desk.chromeRule,
-            doneColor: DeskPalette.chromeAccent,
-            autosaveStatusNotifier: _autosaveManager!.statusNotifier,
-            audioSanctumService: _audioSanctumService,
-            unlockAt: _unlockAt,
-            onSaveAndExit: _handleSaveAndExit,
-            onOpenKeepsakeScroll: _openKeepsakeScroll,
-            onOpenScholarChest: _openScholarChest,
-          ),
-        ),
-        body: Column(
-          children: [
-            Expanded(
-              child: EditorPaperCanvas(
-                themeConfig: themeConfig,
-                letterheadConfig: letterheadConfig,
-                mediaSandboxService: widget.mediaSandboxService,
-                onSaveDraft: () => _autosaveManager?.saveDraft(),
-                chrome: _chrome,
-                coordinator: _coordinator,
-                pageController: _pageController,
-                inkChoreography: _scholarChest.inkChoreography,
-                audioSanctumService: _audioSanctumService,
-                currentSheetIndex: currentSheetIndex,
-                totalSheets: _coordinator.totalSheets,
-                onPreviousSheet: () => _paginationHandler!.goToSheet(currentSheetIndex - 1),
-                onNextSheet: () => _paginationHandler!.goToSheet(currentSheetIndex + 1),
-                onPageChanged: _paginationHandler!.handlePageChanged,
-                onDeleteEphemera: _handleDeleteEphemera,
-                deskMedia: EditorMediaFeedback.handlersFor(
-                  context,
-                  _mediaBinding!,
-                  onCollect: () => _collectMedia(isVideo: false),
-                  onDeskInteraction: _focusGuard.release,
-                ),
-                saveStatus: _autosaveManager!.statusNotifier,
-                onTapDeskOffSheet: _focusGuard.endWriting,
-              ),
-            ),
-            EditorWritingPanels(
-              chrome: _chrome,
-              controller: _activeController,
-              onEnsureTextController: () => _paginationHandler!.ensureActiveTextSheet(),
-              dictationService: _dictationService,
-              onPickImage: () => _collectMedia(isVideo: false),
-              onPickVideo: () => _collectMedia(isVideo: true),
+    // System Back passes straight through once everything is saved, so the iOS
+    // edge swipe keeps working; otherwise it saves first, then leaves.
+    return ValueListenableBuilder<AutosaveStatus>(
+      valueListenable: _autosaveManager!.statusNotifier,
+      builder: (context, status, child) => PopScope<bool>(
+        canPop: status == AutosaveStatus.saved,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) {
+            _isLeaving = true;
+          } else {
+            _leaveEditor(remindStaged: false);
+          }
+        },
+        child: child!,
+      ),
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: desk.isChromeDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+        child: Scaffold(
+          backgroundColor: desk.chromeSurface,
+          appBar: EditorAppBarSlide(
+            isAway: _chrome.isKeyboardVisible,
+            stripColor: desk.chromeSurface,
+            onHiddenExtent: _chrome.syncAppBarHiddenExtent,
+            appBar: EditorTopAppBar(
               surfaceColor: desk.chromeSurface,
-              inkColor: DeskPalette.chromeInk,
+              iconColor: DeskPalette.chromeInk,
               ruleColor: desk.chromeRule,
-              isSurfaceDark: desk.isChromeDark,
+              doneColor: DeskPalette.chromeAccent,
+              autosaveStatusNotifier: _autosaveManager!.statusNotifier,
+              audioSanctumService: _audioSanctumService,
+              unlockAt: _unlockAt,
+              onSaveAndExit: _handleSaveAndExit,
+              onOpenKeepsakeScroll: _openKeepsakeScroll,
+              onOpenScholarChest: _openScholarChest,
             ),
-          ],
+          ),
+          body: Column(
+            children: [
+              Expanded(
+                child: EditorPaperCanvas(
+                  themeConfig: themeConfig,
+                  letterheadConfig: letterheadConfig,
+                  mediaSandboxService: widget.mediaSandboxService,
+                  onSaveDraft: () => _autosaveManager?.saveDraft(),
+                  chrome: _chrome,
+                  coordinator: _coordinator,
+                  pageController: _pageController,
+                  inkChoreography: _scholarChest.inkChoreography,
+                  audioSanctumService: _audioSanctumService,
+                  currentSheetIndex: currentSheetIndex,
+                  totalSheets: _coordinator.totalSheets,
+                  onPreviousSheet: () => _paginationHandler!.goToSheet(currentSheetIndex - 1),
+                  onNextSheet: () => _paginationHandler!.goToSheet(currentSheetIndex + 1),
+                  onPageChanged: _paginationHandler!.handlePageChanged,
+                  onDeleteEphemera: _handleDeleteEphemera,
+                  deskMedia: EditorMediaFeedback.handlersFor(
+                    context,
+                    _mediaBinding!,
+                    onCollect: () => _collectMedia(isVideo: false),
+                    onDeskInteraction: _focusGuard.release,
+                  ),
+                  saveStatus: _autosaveManager!.statusNotifier,
+                  onTapDeskOffSheet: _focusGuard.endWriting,
+                ),
+              ),
+              EditorWritingPanels(
+                chrome: _chrome,
+                controller: _activeController,
+                onEnsureTextController: () => _paginationHandler!.ensureActiveTextSheet(),
+                dictationService: _dictationService,
+                onPickImage: () => _collectMedia(isVideo: false),
+                onPickVideo: () => _collectMedia(isVideo: true),
+                surfaceColor: desk.chromeSurface,
+                inkColor: DeskPalette.chromeInk,
+                ruleColor: desk.chromeRule,
+                isSurfaceDark: desk.isChromeDark,
+              ),
+            ],
+          ),
         ),
       ),
     );

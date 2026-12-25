@@ -7,6 +7,7 @@ import 'package:flutter_quill/quill_delta.dart';
 import 'package:memodiary/core/database/app_database.dart';
 import 'package:memodiary/core/services/media_sandbox_service.dart';
 import 'editor_test_harness.dart';
+import 'sql_capture_interceptor.dart';
 
 /// In-memory database, temp sandbox and one saved entry for tests that open
 /// the editor over staged (unmounted) photos. Call [setUp] / [tearDown] from
@@ -17,10 +18,18 @@ class StagedEditorFixture {
   late Directory tempDirectory;
   late MediaSandboxService sandboxService;
 
+  /// Lets a test hold back one of the editor's queries.
+  late QueryGate queryGate;
+
   StagedEditorFixture({required this.entryId});
 
   Future<void> setUp() async {
-    database = AppDatabase.forTesting(NativeDatabase.memory());
+    queryGate = QueryGate();
+    database = AppDatabase.forTesting(
+      NativeDatabase.memory().interceptWith(
+        SqlCaptureInterceptor(onBeforeSelect: queryGate.onBeforeQuery, onBeforeUpdate: queryGate.onBeforeQuery),
+      ),
+    );
     tempDirectory = Directory.systemTemp.createTempSync('staged_editor_fixture_');
     sandboxService = SyncTestMediaSandboxService(tempDir: tempDirectory);
     await database.entriesDao.createEntry(

@@ -271,5 +271,78 @@ void main() {
       autosave.dispose();
       coordinator.dispose();
     });
+
+    test('a keystroke during a save stays unsaved until the next save writes it', () async {
+      final coordinator = createInitializedCoordinator();
+      final titleController = TextEditingController(text: 'Original Title');
+      final autosave = EditorAutosaveManager(
+        database: db,
+        entryId: 'entry_autosave_1',
+        coordinator: coordinator,
+        titleController: titleController,
+        debounceDuration: const Duration(minutes: 10),
+      );
+
+      titleController.text = 'First';
+      final savingFirst = autosave.saveDraft();
+      titleController.text = 'First and second';
+      await savingFirst;
+      expect(autosave.statusNotifier.value, AutosaveStatus.unsaved);
+
+      await autosave.saveDraft();
+      expect(autosave.statusNotifier.value, AutosaveStatus.saved);
+      final entry = await db.entriesDao.getEntryById('entry_autosave_1');
+      expect(entry!.title, 'First and second');
+
+      autosave.dispose();
+      coordinator.dispose();
+      titleController.dispose();
+    });
+
+    test('saving before leaving also writes what is typed while it runs', () async {
+      final coordinator = createInitializedCoordinator();
+      final titleController = TextEditingController(text: 'Original Title');
+      final autosave = EditorAutosaveManager(
+        database: db,
+        entryId: 'entry_autosave_1',
+        coordinator: coordinator,
+        titleController: titleController,
+        debounceDuration: const Duration(minutes: 10),
+      );
+
+      titleController.text = 'First';
+      final leaving = autosave.saveBeforeLeaving();
+      titleController.text = 'First and second';
+
+      expect(await leaving, isTrue);
+      expect(autosave.statusNotifier.value, AutosaveStatus.saved);
+      final entry = await db.entriesDao.getEntryById('entry_autosave_1');
+      expect(entry!.title, 'First and second');
+
+      autosave.dispose();
+      coordinator.dispose();
+      titleController.dispose();
+    });
+
+    test('disposing during a save neither throws nor loses the write', () async {
+      final coordinator = createInitializedCoordinator();
+      final titleController = TextEditingController(text: 'Original Title');
+      final autosave = EditorAutosaveManager(
+        database: db,
+        entryId: 'entry_autosave_1',
+        coordinator: coordinator,
+        titleController: titleController,
+      );
+
+      titleController.text = 'Written while leaving';
+      final saving = autosave.saveDraft();
+      autosave.dispose();
+      coordinator.dispose();
+      titleController.dispose();
+      await saving;
+
+      final entry = await db.entriesDao.getEntryById('entry_autosave_1');
+      expect(entry!.title, 'Written while leaving');
+    });
   });
 }

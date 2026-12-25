@@ -61,6 +61,11 @@ class EditorMediaFeedback {
     );
   }
 
+  /// Tells the diarist that removing the staged items failed, so they are still
+  /// stored and will be staged again when the entry is next opened.
+  static void showDiscardFailedNotice(BuildContext context) =>
+      _show(context, const SnackBar(content: Text('照片没能移除，下次打开时仍会在待选照片里')));
+
   static ScaffoldFeatureController<SnackBar, SnackBarClosedReason> _show(BuildContext context, SnackBar snackBar) {
     final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
     return messenger.showSnackBar(snackBar);
