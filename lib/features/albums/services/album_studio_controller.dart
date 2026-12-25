@@ -30,6 +30,7 @@ class AlbumStudioController extends ChangeNotifier {
   Timer? _debounceTimer;
   bool _hasPersistedCollection = false;
   List<AlbumPhoto>? _deferredEmptyPhotos;
+  bool _hasEdits = false;
   bool _isDisposed = false;
   StreamSubscription<AlbumCollection?>? _collectionSubscription;
   StreamSubscription<List<AlbumPhoto>>? _photosSubscription;
@@ -105,8 +106,16 @@ class AlbumStudioController extends ChangeNotifier {
     }
   }
 
+  /// Whether [document] is the diarist's own book rather than an unsaved starter.
+  ///
+  /// While no layout is saved, 浏览画册 arranges the photos automatically, so an
+  /// untouched starter must not be persisted over that automatic book.
+  bool get _isDiaristsBook =>
+      _hasEdits || (_collection?.studioLayoutJson?.trim().isNotEmpty ?? false);
+
   void _commitMutation(AlbumStudioDocument nextDocument) {
     if (nextDocument == _document) return;
+    _hasEdits = true;
     _history.push(_document);
     _document = nextDocument;
     _clampSelectedPageIndex();
@@ -328,7 +337,7 @@ class AlbumStudioController extends ChangeNotifier {
     if (reconciled.docChanged) {
       _document = reconciled.document;
       _clampSelectedPageIndex();
-      _schedulePersist();
+      if (_isDiaristsBook) _schedulePersist();
     }
     if (reconciled.hasChanges || notifyIfCollectionChanged) {
       notifyListeners();
@@ -356,8 +365,11 @@ class AlbumStudioController extends ChangeNotifier {
     if (_debounceTimer != null) await _executePersist();
   }
 
-  /// Persists the current [document] to SQLite via [onPersist] or [repository].
-  Future<void> saveToRepository() async => _executePersist();
+  /// Persists the current [document] to SQLite via [onPersist] or [repository],
+  /// unless it is still an untouched starter for an album with no saved layout.
+  Future<void> saveToRepository() async {
+    if (_isDiaristsBook) await _executePersist();
+  }
 
   @override
   void dispose() {

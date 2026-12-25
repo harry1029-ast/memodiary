@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:memodiary/features/albums/screens/album_flipbook_screen.dart';
 import 'package:memodiary/features/albums/screens/album_workspace_screen.dart';
+import 'package:memodiary/features/albums/widgets/interactive_canvas/album_page_canvas.dart';
+import 'package:memodiary/features/albums/widgets/sandboxed_album_image.dart';
 import 'album_test_harness.dart';
 
 void main() {
@@ -195,5 +197,75 @@ void main() {
         await tearDownAlbumScreen(tester);
       },
     );
+  });
+
+  group('automatic book and 排版', () {
+    /// Photos laid out on the first content page of the open 浏览画册.
+    final photosOnFirstBookPage = find.descendant(
+      of: find.descendant(
+        of: find.byType(AlbumFlipbookScreen),
+        matching: find.byType(AlbumPageCanvas),
+      ),
+      matching: find.byType(SandboxedAlbumImage),
+    );
+
+    Future<String> pumpAlbumWithThreePhotos(WidgetTester tester) async {
+      final collection =
+          await harness.repository.createCollection(title: '黄山云海集');
+      for (var photoNumber = 1; photoNumber <= 3; photoNumber++) {
+        await harness.repository.ingestAndAddPhoto(
+          collectionId: collection.id,
+          sourceFile: harness.createSourcePhoto('huangshan_$photoNumber.png'),
+        );
+      }
+      await pumpAlbumScreen(
+        tester,
+        AlbumWorkspaceScreen(
+          collectionId: collection.id,
+          database: harness.database,
+          mediaService: harness.mediaService,
+          repository: harness.repository,
+          ingestionService: harness.ingestionService,
+        ),
+      );
+      await tester.pumpAndSettle();
+      return collection.id;
+    }
+
+    Future<void> tapKey(WidgetTester tester, String key) async {
+      await tester.tap(find.byKey(Key(key)));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('opening and closing 排版 without edits keeps the automatic book',
+        (tester) async {
+      await pumpAlbumWithThreePhotos(tester);
+
+      await tapKey(tester, 'workspace_studio_icon_button');
+      await tapKey(tester, 'book_overview_close_button');
+      await tapKey(tester, 'workspace_flipbook_icon_button');
+
+      expect(photosOnFirstBookPage, findsNWidgets(3));
+
+      await tearDownAlbumScreen(tester);
+    });
+
+    testWidgets('a photo imported from an untouched 排版 joins the automatic book',
+        (tester) async {
+      final collectionId = await pumpAlbumWithThreePhotos(tester);
+
+      await tapKey(tester, 'workspace_studio_icon_button');
+      await harness.repository.ingestAndAddPhoto(
+        collectionId: collectionId,
+        sourceFile: harness.createSourcePhoto('huangshan_4.png'),
+      );
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      await tapKey(tester, 'book_overview_close_button');
+      await tapKey(tester, 'workspace_flipbook_icon_button');
+
+      expect(photosOnFirstBookPage, findsNWidgets(4));
+
+      await tearDownAlbumScreen(tester);
+    });
   });
 }
