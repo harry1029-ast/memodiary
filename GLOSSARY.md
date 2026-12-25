@@ -28,6 +28,10 @@ _Avoid_: Color skin, window theme, single-mode theme
 The canonical document model (`AlbumStudioDocument`) representing an editable travel photobook, containing ordered studio pages, layout slot assignments, background styling, and unplaced photo tray references.
 _Avoid_: Album spread list, photobook layout JSON, scrapbook model
 
+**Auto-Arrange**:
+The action (`自动排版`) that places chosen photos from the Collection Box (`收集箱`) onto new pages at the end of the Photobook Document. It runs once, only when the diarist asks; the pages it makes are ordinary pages, and existing pages are never changed.
+_Avoid_: Automatic book, auto mode, auto-populate, 自动画册
+
 **Photobook Spread**:
 A two-page visual unit (`BookSpreadData`) representing facing leaves in the overview feed, flipbook viewer, and bound PDF export, flanked by Front Cover and Epilogue colophon bookends.
 _Avoid_: AlbumSpread, spread pair
